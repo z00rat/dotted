@@ -135,6 +135,13 @@ pub(crate) enum Commands {
     Artifact(ArtifactCommands),
     #[command(subcommand, about = "Adopt system files or packages")]
     Adopt(AdoptCommands),
+    #[command(about = "Save system files you edited back into their artifacts")]
+    Sync {
+        #[arg(help = "Optional artifact; may be disabled")]
+        artifact: Option<String>,
+        #[arg(short, long, help = "Save your edits without asking")]
+        yes: bool,
+    },
     #[command(subcommand, about = "Deploy management")]
     Deploy(DeployCommands),
     #[command(subcommand, about = "Repository management")]
@@ -432,6 +439,8 @@ pub(crate) struct ApplyArgs {
     pub(crate) artifact: Option<String>,
     #[arg(short, long, help = "Skip confirmation prompts")]
     pub(crate) yes: bool,
+    #[arg(long, help = "Also overwrite files only you edited (backed up first)")]
+    pub(crate) force: bool,
 }
 
 #[derive(Debug, Args)]

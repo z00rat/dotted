@@ -126,6 +126,7 @@ pub fn run(runtime: &Runtime, yes: bool) -> Result<()> {
         crate::types::sort_toml_value(&mut parsed);
         let formatted = toml::to_string_pretty(&parsed)
             .wrap_err_with(|| format!("format {}", path.display()))?;
+        let formatted = crate::utils::toml_keep::carry_comments(&content, &formatted);
 
         if content != formatted {
             fs::write(&path, &formatted).wrap_err_with(|| format!("write {}", path.display()))?;

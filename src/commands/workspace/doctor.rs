@@ -172,20 +172,6 @@ fn check_plan_tools(
                 checks,
             );
         }
-        if plan
-            .downloads
-            .iter()
-            .any(|download| download.hash.is_some())
-        {
-            check_tool(
-                runtime,
-                "b2sum",
-                problems,
-                filter,
-                !matches!(format, OutputFormat::Human),
-                checks,
-            );
-        }
         if !plan.downloads.is_empty() {
             check_tool(
                 runtime,

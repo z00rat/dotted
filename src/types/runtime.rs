@@ -142,7 +142,7 @@ impl Runtime {
             {
                 return PathBuf::from("artifacts").join(components.as_path());
             }
-            return components.as_path().to_path_buf();
+            return rest.to_path_buf();
         }
         if self.root_dir != Path::new("/")
             && let Ok(rest) = path.strip_prefix(&self.root_dir)

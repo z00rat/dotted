@@ -171,7 +171,11 @@ fn print_plan_services(runtime: &Runtime, plan: &Plan) {
                 (false, true) => style("[active & disabled]", "33", runtime),
                 (false, false) => style("[disabled]", "32", runtime),
             };
-            println!("  {status} service ({scope}) {unit}");
+            let want = plan
+                .service_states
+                .get(&(scope.clone(), unit.clone()))
+                .map_or("enable", |state| state.verb());
+            println!("  {status} service ({scope}) {unit} (wanted: {want})");
         }
     }
 }
@@ -222,11 +226,25 @@ pub(crate) fn split_artifact_id(id: &str) -> Result<(&str, &str)> {
 }
 
 pub(crate) fn artifact_relative_from_system_path(runtime: &Runtime, source: &Path) -> PathBuf {
-    let absolute = fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf());
+    // Keep a symlink's own name: resolve the folder it sits in, not where it points.
+    let absolute = match (source.parent(), source.file_name()) {
+        (Some(parent), Some(name)) if crate::utils::link::is_link(source) => {
+            let parent = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            };
+            fs::canonicalize(parent).map_or_else(|_| source.to_path_buf(), |dir| dir.join(name))
+        }
+        _ => fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf()),
+    };
     if let Ok(rest) = absolute.strip_prefix(&runtime.home_dir) {
         return PathBuf::from("home").join(rest);
     }
-    let relative = absolute.strip_prefix("/").unwrap_or(&absolute);
+    let relative = absolute
+        .strip_prefix(&runtime.root_dir)
+        .or_else(|_| absolute.strip_prefix("/"))
+        .unwrap_or(&absolute);
     relative.to_path_buf()
 }
 
@@ -246,6 +264,23 @@ pub(crate) fn ensure_about_entry(runtime: &Runtime, repo: &str, artifact: &str) 
         });
     crate::types::write_toml(&path, &about)?;
     crate::utils::chown_path_tree_if_root(runtime, &path)
+}
+
+/// After adopting into a disabled artifact, offers to enable it. Never automatic.
+pub(crate) fn offer_enable(runtime: &Runtime, artifact_id: &str) -> Result<()> {
+    use std::io::IsTerminal;
+    let can_ask = runtime.no_color || std::io::stdin().is_terminal();
+    if !can_ask || !runtime.dotted_path().exists() {
+        return Ok(());
+    }
+    let settings = crate::plan::load_settings(runtime)?;
+    if settings.enable.contains(artifact_id) && !settings.disable.contains(artifact_id) {
+        return Ok(());
+    }
+    if crate::utils::confirm(&format!("Enable {artifact_id} now?"), runtime.no_color)? {
+        crate::commands::artifact::enable::run(runtime, &[artifact_id.to_string()])?;
+    }
+    Ok(())
 }
 
 pub(crate) fn matches_any_glob(path: &Path, patterns: &BTreeSet<PathBuf>) -> bool {
@@ -299,7 +334,7 @@ pub(crate) fn collect_claims(runtime: &Runtime, artifacts: &[Artifact]) -> Resul
             services
                 .entry(scope.clone())
                 .or_default()
-                .extend(service_set.units.iter().cloned());
+                .extend(service_set.all().cloned());
         }
         if let Some(download) = artifact.bin.download.get(&arch) {
             downloads.insert(plan_download(runtime, &artifact.id, &arch, download)?.display_path);

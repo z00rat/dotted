@@ -18,17 +18,26 @@
 use color_eyre::eyre::{Result, bail};
 use std::fs;
 
+use crate::commands::deploy::files;
 use crate::commands::lib::{collect_claims, print_unclaimed_hints};
 use crate::plan::build_plan;
-use crate::types::{Artifact, Plan, Runtime};
+use crate::types::{Artifact, Plan, PlannedFile, Runtime};
+use crate::utils::blake2_hex;
+use crate::utils::state::DeployState;
 use crate::utils::{backup_file, confirm};
 
+/// Untouched since dotted wrote it, even if the artifact has moved on.
+fn is_untouched(state: &DeployState, file: &PlannedFile, current: &[u8]) -> bool {
+    current == file.bytes || state.hash(&file.display_target) == Some(&blake2_hex(current))
+}
+
 fn preview_removal(runtime: &Runtime, target_plan: &Plan) -> Result<()> {
+    let state = DeployState::load(runtime)?;
     println!("The following files and paths will be removed:");
     for file in &target_plan.files {
-        if file.target.exists() {
-            let current = fs::read(&file.target)?;
-            if current == file.bytes {
+        if fs::symlink_metadata(&file.target).is_ok() {
+            let current = files::read_current(runtime, file)?.unwrap_or_default();
+            if is_untouched(&state, file, &current) {
                 println!(
                     "  - file: {}",
                     runtime.display_path(&file.display_target).display()
@@ -58,18 +67,20 @@ fn preview_removal(runtime: &Runtime, target_plan: &Plan) -> Result<()> {
 }
 
 fn perform_removal(runtime: &Runtime, target_plan: &Plan) -> Result<()> {
+    let mut state = DeployState::load(runtime)?;
     for file in &target_plan.files {
-        if !file.target.exists() {
+        if fs::symlink_metadata(&file.target).is_err() {
             println!(
                 "missing {}",
                 runtime.display_path(&file.display_target).display()
             );
             continue;
         }
-        let current = fs::read(&file.target)?;
-        if current == file.bytes {
+        let current = files::read_current(runtime, file)?.unwrap_or_default();
+        if is_untouched(&state, file, &current) {
             backup_file(runtime, &file.target, &file.display_target)?;
             fs::remove_file(&file.target)?;
+            state.forget(&file.display_target);
             println!(
                 "removed {}",
                 runtime.display_path(&file.display_target).display()
@@ -95,7 +106,7 @@ fn perform_removal(runtime: &Runtime, target_plan: &Plan) -> Result<()> {
             println!("Removed {}", runtime.display_path(&logical).display());
         }
     }
-    Ok(())
+    state.save(runtime)
 }
 
 pub fn run(runtime: &Runtime, artifact_id: &str, yes: bool) -> Result<()> {

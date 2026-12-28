@@ -11,7 +11,7 @@
 /// - Builds the deployment plan based on current settings and active artifacts.
 /// - Iterates over all planned files:
 ///   - Skips files that are already deployed and have identical contents.
-///   - Marks existing files with differing contents as `[change]`.
+///   - Marks differing files by who changed them: `[update]`, `[edited]` or `[conflict]`.
 ///   - Marks non-existent files as `[new]`.
 /// - Prints the status of environment variables, packages, flatpaks, and downloads matching the filter.
 use color_eyre::eyre::Result;
@@ -22,10 +22,12 @@ use crate::commands::deploy::files::{self, FileChange};
 use crate::commands::lib::print_plan_extras;
 use crate::plan::build_plan;
 use crate::types::{DownloadState, Runtime};
+use crate::utils::state::DeployState;
 use crate::utils::style;
 
 fn print_artifact_files_status(
     runtime: &Runtime,
+    state: &DeployState,
     plan: &crate::types::Plan,
     art_id: &str,
     indent: &str,
@@ -36,20 +38,14 @@ fn print_artifact_files_status(
         .filter(|f| f.artifact_id == art_id)
         .collect();
     for file in art_files {
-        match files::classify(file)? {
-            Some(FileChange::Changed) => println!(
+        if let Some(change) = files::classify(runtime, state, file)? {
+            let (label, color) = change.label();
+            println!(
                 "{indent}{} {} -> {}",
-                style("[change]", "33", runtime),
+                style(label, color, runtime),
                 runtime.display_path(&file.source).display(),
                 runtime.display_path(&file.display_target).display()
-            ),
-            Some(FileChange::New) => println!(
-                "{indent}{} {} -> {}",
-                style("[new]", "32", runtime),
-                runtime.display_path(&file.source).display(),
-                runtime.display_path(&file.display_target).display()
-            ),
-            None => {}
+            );
         }
     }
     Ok(())
@@ -96,11 +92,11 @@ fn print_artifact_services(runtime: &Runtime, artifact: &crate::types::Artifact)
     }
     println!("    services:");
     for (scope, service_set) in &artifact.bin.services {
-        if service_set.units.is_empty() {
+        if service_set.all().next().is_none() {
             continue;
         }
         println!("      {scope}:");
-        for unit in &service_set.units {
+        for unit in service_set.all() {
             let enabled = crate::utils::is_service_enabled(scope, unit);
             let active = crate::utils::is_service_active(scope, unit);
             let status = match (enabled, active) {
@@ -140,6 +136,7 @@ fn print_artifact_downloads(runtime: &Runtime, plan: &crate::types::Plan, artifa
 
 fn print_artifacts_section(
     runtime: &Runtime,
+    state: &DeployState,
     plan: &crate::types::Plan,
     show: impl Fn(&str) -> bool,
 ) -> Result<()> {
@@ -152,9 +149,19 @@ fn print_artifacts_section(
             artifact.name,
             artifact.description
         );
-        if show("files") && files::has_changes(plan, &artifact.id)? {
+        if show("files")
+            && plan
+                .files
+                .iter()
+                .filter(|file| file.artifact_id == artifact.id)
+                .try_fold(false, |any, file| {
+                    Ok::<_, color_eyre::eyre::Report>(
+                        any || files::classify(runtime, state, file)?.is_some(),
+                    )
+                })?
+        {
             println!("    files:");
-            print_artifact_files_status(runtime, plan, &artifact.id, "      ")?;
+            print_artifact_files_status(runtime, state, plan, &artifact.id, "      ")?;
         }
         if show("env") {
             print_artifact_environment(artifact);
@@ -172,17 +179,40 @@ fn print_artifacts_section(
     Ok(())
 }
 
+/// Files an enabled artifact once deployed but no longer contains.
+fn print_left_on_disk(runtime: &Runtime, state: &DeployState, plan: &crate::types::Plan) {
+    let managed: Vec<_> = plan
+        .files
+        .iter()
+        .map(|file| file.display_target.as_path())
+        .collect();
+    for artifact in &plan.artifacts {
+        for path in state.left_on_disk(runtime, &artifact.id, &managed) {
+            println!(
+                "warning: {} was removed from {} but is still on disk",
+                runtime.display_path(&path).display(),
+                artifact.id
+            );
+        }
+    }
+}
+
 fn structured_files(runtime: &Runtime, plan: &crate::types::Plan) -> Result<serde_json::Value> {
+    let state = DeployState::load(runtime)?;
     let mut files = Vec::new();
     for file in &plan.files {
-        let status = match files::classify(file)? {
-            Some(FileChange::Changed) => "change",
-            Some(FileChange::New) => "new",
+        let (status, changed_by) = match files::classify(runtime, &state, file)? {
+            Some(FileChange::New) => ("new", "artifact"),
+            Some(FileChange::Update) => ("change", "artifact"),
+            Some(FileChange::Edited) => ("change", "you"),
+            Some(FileChange::Deleted) => ("deleted", "you"),
+            Some(FileChange::Conflict) => ("change", "unknown"),
             None => continue,
         };
         files.push(serde_json::json!({
             "artifact": file.artifact_id,
             "status": status,
+            "changed_by": changed_by,
             "source": runtime.display_path(&file.source).display().to_string(),
             "target": runtime.display_path(&file.display_target).display().to_string(),
         }));
@@ -234,7 +264,7 @@ fn structured_services(plan: &crate::types::Plan) -> serde_json::Value {
         .iter()
         .flat_map(|artifact| {
             artifact.bin.services.iter().flat_map(move |(scope, set)| {
-                set.units.iter().map(move |unit| {
+                set.all().map(move |unit| {
                     serde_json::json!({
                         "artifact": artifact.id,
                         "scope": scope,
@@ -343,6 +373,7 @@ pub fn run(
         return print_structured_status(runtime, &plan, filter, format);
     }
 
+    let state = DeployState::load(runtime)?;
     println!("device: {}", runtime.device);
     println!("user: {}", runtime.user);
     println!(
@@ -352,31 +383,36 @@ pub fn run(
     println!();
 
     if show("artifacts") {
-        print_artifacts_section(runtime, &plan, show)?;
+        print_artifacts_section(runtime, &state, &plan, show)?;
     } else {
         if show("files") {
             println!("files:");
             for file in &plan.files {
-                match files::classify(file)? {
-                    Some(FileChange::Changed) => println!(
+                if let Some(change) = files::classify(runtime, &state, file)? {
+                    let (label, color) = change.label();
+                    println!(
                         "  {} {} {} -> {}",
-                        style("[change]", "33", runtime),
+                        style(label, color, runtime),
                         file.artifact_id,
                         runtime.display_path(&file.source).display(),
                         runtime.display_path(&file.display_target).display()
-                    ),
-                    Some(FileChange::New) => println!(
-                        "  {} {} {} -> {}",
-                        style("[new]", "32", runtime),
-                        file.artifact_id,
-                        runtime.display_path(&file.source).display(),
-                        runtime.display_path(&file.display_target).display()
-                    ),
-                    None => {}
+                    );
                 }
             }
         }
         print_plan_extras(runtime, &plan, filter);
+    }
+    if show("files") {
+        print_left_on_disk(runtime, &state, &plan);
+        for artifact in &plan.artifacts {
+            for new in files::new_in_folders(runtime, &plan, artifact)? {
+                println!(
+                    "[untracked] {} is new in a folder of {} (`dotted sync` adds it)",
+                    runtime.display_path(&new.display).display(),
+                    artifact.id
+                );
+            }
+        }
     }
     Ok(())
 }

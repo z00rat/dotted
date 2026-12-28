@@ -48,6 +48,7 @@ fn run_with_cli(cli: Cli) -> Result<()> {
             ),
             WorkspaceCommands::Format { yes } => commands::workspace::format::run(&runtime, yes),
         },
+        Commands::Sync { artifact, yes } => commands::sync::run(&runtime, artifact.as_deref(), yes),
         Commands::Artifact(sub) => match sub {
             ArtifactCommands::List {
                 filter,
@@ -243,17 +244,7 @@ mod tests {
         patterns.insert(PathBuf::from("/home/user/.config/app/log*.jsonl"));
         patterns.insert(PathBuf::from("/home/user/.cache"));
 
-        // Helper function uses globe match
-        let matches = |path: &Path, pat: &BTreeSet<PathBuf>| -> bool {
-            let path_str = path.to_string_lossy();
-            for pattern in pat {
-                let pattern_str = pattern.to_string_lossy();
-                if glob::Pattern::new(&pattern_str).is_ok_and(|p| p.matches(&path_str)) {
-                    return true;
-                }
-            }
-            false
-        };
+        let matches = commands::lib::matches_any_glob;
 
         assert!(matches(
             Path::new("/home/user/.config/app/log123.jsonl"),

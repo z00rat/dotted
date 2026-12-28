@@ -5,6 +5,7 @@
 /// require both the package name and `--type`.
 use color_eyre::eyre::{Result, bail};
 
+use crate::commands::lib::offer_enable;
 use crate::commands::lib::{ensure_about_entry, repository_path, split_artifact_id};
 use crate::types::{BIN_TOML, BinFile, Runtime};
 use crate::utils::style;
@@ -96,5 +97,5 @@ pub fn run(
         );
     }
 
-    Ok(())
+    offer_enable(runtime, artifact_id)
 }

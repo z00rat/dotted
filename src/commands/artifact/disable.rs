@@ -16,6 +16,7 @@ use std::collections::BTreeSet;
 
 use crate::commands::lib::settings_path;
 use crate::types::{Runtime, SettingsFile};
+use crate::utils::state::DeployState;
 use crate::utils::style;
 
 pub fn run(runtime: &Runtime, artifact_ids: &[String]) -> Result<()> {
@@ -38,6 +39,15 @@ pub fn run(runtime: &Runtime, artifact_ids: &[String]) -> Result<()> {
     crate::types::write_toml(&path, &file)?;
     for artifact_id in artifact_ids {
         println!("Disabled {}", style(artifact_id, "33;1", runtime));
+    }
+    let state = DeployState::load(runtime)?;
+    for artifact_id in artifact_ids {
+        for path in state.left_on_disk(runtime, artifact_id, &[]) {
+            println!(
+                "warning: {} is still on disk",
+                runtime.display_path(&path).display()
+            );
+        }
     }
     Ok(())
 }

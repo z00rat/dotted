@@ -21,6 +21,7 @@ use crate::commands::deploy::files::{self, FileChange};
 use crate::commands::lib::print_plan_extras;
 use crate::plan::{build_plan, discover_artifacts};
 use crate::types::Runtime;
+use crate::utils::state::DeployState;
 use crate::utils::{show_file_diff, style};
 
 fn print_artifact_metadata(runtime: &Runtime, artifact: &crate::types::Artifact) {
@@ -71,7 +72,7 @@ fn print_artifact_files(_runtime: &Runtime, artifact: &crate::types::Artifact) -
     let mut walked_any = false;
     for entry in WalkDir::new(&artifact.dir).sort_by(crate::utils::cmp_walkdir_entries) {
         let entry = entry?;
-        if entry.file_type().is_file() {
+        if entry.file_type().is_file() || entry.file_type().is_symlink() {
             let rel_path = entry.path().strip_prefix(&artifact.dir)?;
             let rel_str = rel_path.to_string_lossy();
             if rel_str == "[bin].toml" {
@@ -89,31 +90,19 @@ fn print_artifact_files(_runtime: &Runtime, artifact: &crate::types::Artifact) -
 }
 
 fn print_deployment_status(runtime: &Runtime, plan: &crate::types::Plan) -> Result<()> {
+    let state = DeployState::load(runtime)?;
     println!("Deployment status:");
     for file in &plan.files {
-        match files::classify(file)? {
-            None => {
-                println!(
-                    "  {} {}",
-                    style("[ok]", "32", runtime),
-                    runtime.display_path(&file.display_target).display()
-                );
-            }
-            Some(FileChange::Changed) => {
-                println!(
-                    "  {} {}",
-                    style("[changed]", "33", runtime),
-                    runtime.display_path(&file.display_target).display()
-                );
-            }
-            Some(FileChange::New) => {
-                println!(
-                    "  {} {}",
-                    style("[missing]", "31", runtime),
-                    runtime.display_path(&file.display_target).display()
-                );
-            }
-        }
+        let (label, color) =
+            files::classify(runtime, &state, file)?.map_or(("[ok]", "32"), |change| match change {
+                FileChange::New | FileChange::Deleted => ("[missing]", "31"),
+                other => other.label(),
+            });
+        println!(
+            "  {} {}",
+            style(label, color, runtime),
+            runtime.display_path(&file.display_target).display()
+        );
     }
     print_plan_extras(runtime, plan, None);
     println!();
@@ -138,7 +127,7 @@ pub fn run(runtime: &Runtime, artifact_id: &str) -> Result<()> {
     println!("{}", style("DEPLOYMENT DIFFS:", "36;1", runtime));
     let mut diff_shown = false;
     for file in &plan.files {
-        if let Some(current) = files::read_current(file)?
+        if let Some(current) = files::read_current(runtime, file)?
             && current != file.bytes
         {
             let border = "━".repeat(80);

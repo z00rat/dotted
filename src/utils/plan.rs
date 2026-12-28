@@ -1,7 +1,7 @@
 use crate::types::{
     ABOUT_TOML, AboutFile, Artifact, BIN_TOML, BinFile, DOTTED_TOML, DottedFile, DownloadInstall,
     DownloadSource, DownloadSpec, FALLBACK_DEVICE, FALLBACK_USER, Plan, PlannedDownload,
-    PlannedFile, Runtime, SETTINGS_DIR, Settings,
+    PlannedFile, Runtime, SETTINGS_DIR, ServiceState, Settings,
 };
 use color_eyre::eyre::{ContextCompat, Result, WrapErr, anyhow, bail};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -116,7 +116,11 @@ fn collect_enabled_artifacts(runtime: &Runtime, only: Option<&str>) -> Result<Ve
         match discovered.get(&id) {
             Some(artifact) => artifacts.push(artifact.clone()),
             None if only.is_some() => bail!("artifact not found: {id}"),
-            None => eprintln!("warning: skipping enabled artifact {id}: not found"),
+            None => {
+                crate::utils::warn::warn_once(&format!(
+                    "skipping enabled artifact {id}: not found"
+                ));
+            }
         }
     }
     artifacts.sort_by(|left, right| left.id.cmp(&right.id));
@@ -155,8 +159,19 @@ fn build_planned_files(
                     artifact.id
                 );
             }
-            let bytes = fs::read(&file).wrap_err_with(|| format!("read {}", file.display()))?;
-            let text = text_with_replace(&bytes, &settings.replace);
+            let link = if crate::utils::link::is_link(&file) {
+                Some(fs::read_link(&file).wrap_err_with(|| format!("read {}", file.display()))?)
+            } else {
+                None
+            };
+            let bytes = match &link {
+                Some(target) => crate::utils::link::link_bytes(target),
+                None => fs::read(&file).wrap_err_with(|| format!("read {}", file.display()))?,
+            };
+            let text = match &link {
+                Some(_) => None,
+                None => text_with_replace(&bytes, &settings.replace),
+            };
             let rendered_bytes = text
                 .as_ref()
                 .map_or_else(|| bytes.clone(), |value| value.as_bytes().to_vec());
@@ -166,6 +181,7 @@ fn build_planned_files(
                 target,
                 display_target,
                 text,
+                link,
                 bytes: rendered_bytes,
             });
         }
@@ -218,13 +234,39 @@ fn build_packages_and_downloads(
             services
                 .entry(scope.clone())
                 .or_default()
-                .extend(service_set.units.iter().cloned());
+                .extend(service_set.all().cloned());
         }
         if let Some(download) = artifact.bin.download.get(&arch) {
             downloads.push(plan_download(runtime, &artifact.id, &arch, download)?);
         }
     }
     Ok((packages, flatpaks, services, downloads))
+}
+
+/// When artifacts disagree, the more restrictive state wins and a warning says so.
+fn collect_service_states(artifacts: &[Artifact]) -> BTreeMap<(String, String), ServiceState> {
+    let mut states = BTreeMap::new();
+    for artifact in artifacts {
+        for (scope, set) in &artifact.bin.services {
+            let wanted = [
+                (&set.units, ServiceState::Enabled),
+                (&set.disabled, ServiceState::Disabled),
+                (&set.masked, ServiceState::Masked),
+            ];
+            for (units, state) in wanted {
+                for unit in units {
+                    let entry = states.entry((scope.clone(), unit.clone())).or_insert(state);
+                    if *entry != state {
+                        crate::utils::warn::warn_once(&format!(
+                            "artifacts disagree about {scope} service {unit}"
+                        ));
+                        *entry = (*entry).max(state);
+                    }
+                }
+            }
+        }
+    }
+    states
 }
 
 fn collect_ignored_rules(
@@ -294,6 +336,7 @@ pub(crate) fn build_plan(runtime: &Runtime, only: Option<&str>) -> Result<Plan> 
     }
     let (packages, flatpaks, services, downloads) =
         build_packages_and_downloads(runtime, &artifacts)?;
+    let service_states = collect_service_states(&artifacts);
     let (ignored_folders, ignored_files, ignored_packages, ignored_services) =
         collect_ignored_rules(runtime, &artifacts, &settings);
 
@@ -306,6 +349,7 @@ pub(crate) fn build_plan(runtime: &Runtime, only: Option<&str>) -> Result<Plan> 
         flatpaks,
         services,
         downloads,
+        service_states,
         ignored_folders,
         ignored_files,
         ignored_packages,
@@ -393,7 +437,7 @@ pub(crate) fn artifact_files(artifact: &Artifact) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for entry in WalkDir::new(&artifact.dir).sort_by_file_name() {
         let entry = entry?;
-        if !entry.file_type().is_file() {
+        if !entry.file_type().is_file() && !entry.file_type().is_symlink() {
             continue;
         }
         if entry.file_name() == OsStr::new(BIN_TOML) {

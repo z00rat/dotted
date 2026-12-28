@@ -1,6 +1,8 @@
 use color_eyre::eyre::{Result, WrapErr, bail};
 use std::process::Command;
 
+use crate::types::ServiceState;
+
 pub(crate) fn is_service_enabled(scope: &str, unit: &str) -> bool {
     let mut cmd = Command::new("systemctl");
     if scope == "user" {
@@ -8,6 +10,30 @@ pub(crate) fn is_service_enabled(scope: &str, unit: &str) -> bool {
     }
     cmd.args(["is-enabled", unit]);
     cmd.output().is_ok_and(|out| out.status.success())
+}
+
+fn systemctl(scope: &str, args: &[&str]) -> std::io::Result<std::process::Output> {
+    let mut cmd = Command::new("systemctl");
+    if scope == "user" {
+        cmd.arg("--user");
+    }
+    cmd.args(args).output()
+}
+
+/// `None` when the unit is unknown to systemd.
+pub(crate) fn service_state(scope: &str, unit: &str) -> Option<ServiceState> {
+    let output = systemctl(scope, &["is-enabled", unit]).ok()?;
+    match String::from_utf8_lossy(&output.stdout).trim() {
+        "masked" | "masked-runtime" => Some(ServiceState::Masked),
+        "not-found" => None,
+        _ if output.status.success() => Some(ServiceState::Enabled),
+        "" => None,
+        _ => Some(ServiceState::Disabled),
+    }
+}
+
+pub(crate) fn service_exists(scope: &str, unit: &str) -> bool {
+    systemctl(scope, &["cat", unit]).is_ok_and(|out| out.status.success())
 }
 
 pub(crate) fn is_service_active(scope: &str, unit: &str) -> bool {

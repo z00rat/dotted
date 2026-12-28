@@ -2,7 +2,7 @@
 
 A simple, templateless, multi-[device|repo|user|distro] dotfile manager that is highly shareable and tracks system packages & services.
 
-Dotted uses plain files and TOML configuration, with no templates. It also tracks packages, downloads, and systemd services. Dotted prints commands for those dependencies; you choose whether to run them.
+Dotted uses plain files and TOML configuration, with no templates. It also tracks packages, downloads, and systemd services. It prints package commands for you to run, and after asking it downloads files and sets service states.
 
 ## Install
 
@@ -38,7 +38,7 @@ dotted deploy diff
 dotted deploy apply
 ```
 
-`deploy apply` copies dotfiles and prints suggested commands for packages, downloads, and services. It does not install those dependencies or enable services.
+`deploy apply` copies dotfiles, prints commands for missing packages, then lists downloads and service changes and runs them if you say yes. It never installs packages.
 
 ## How it works
 
@@ -60,6 +60,8 @@ The workspace applies settings in this order, from general to specific:
 4. `[settings]/<device>/<user>.toml`
 
 Later settings override earlier ones. Dotted detects the device, user, and supported distribution, or accepts overrides with `--device`, `--user`, and `--distro`.
+
+Dotted remembers what it last wrote to each path in `~/.local/state/dotted`. `deploy apply` updates files that only the artifact changed, leaves files that only you changed or deleted (`--force` undoes that), and asks when both did. With `-y` those conflicts are skipped. `sync` also offers new files in folders you adopted whole, and removal of files you deleted.
 
 ## Workspace layout
 
@@ -118,10 +120,11 @@ adopt file|package|service   Add existing files or dependencies to an artifact
 
 deploy status                Preview pending changes (also: deploy plan)
 deploy diff                  Compare files with the system
-deploy apply                 Copy files and print dependency commands
+deploy apply                 Copy files, run downloads and service changes
 deploy orphans               Find untracked packages, downloads, or services
 
 ignore file|package|service  Manage ignored system resources
+sync [artifact]              Save system files you edited into their artifacts
 backup list                  List saved file backups
 backup restore               Restore a backup
 shell env                    Print shell environment setup

@@ -13,43 +13,40 @@
 /// - Builds the deployment plan and checks for changes:
 ///   - Compares target file bytes against planned source bytes.
 ///   - Verifies missing native packages, Flatpaks, and downloads for command output.
+/// - Leaves files only you edited, unless `--force`.
 /// - Exits early with "No changes to apply" if the system is fully up to date.
-/// - Never invokes package managers, Flatpak, curl, unzip, or other external installers.
+/// - Never installs packages; it prints those commands.
+/// - Lists missing downloads and service changes, and runs them after one confirmation.
 /// - Copies/deploys pending files to their targets.
-/// - Prints shell-ready commands for missing packages, Flatpaks, and downloads.
+/// - Prints shell-ready commands for missing packages and Flatpaks.
 /// - Writes generated environment variables to the configured environment path.
 use color_eyre::eyre::Result;
 
 use crate::commands::deploy::files::{self, FileChange};
-use crate::commands::deployment::{apply_file, apply_packages_and_downloads, write_env_file};
+use crate::commands::deployment::{apply_file, print_package_commands, write_env_file};
+use crate::commands::external;
 use crate::commands::lib::print_plan_extras;
 use crate::plan::build_plan;
 use crate::types::{DownloadInstall, DownloadState, Runtime};
+use crate::utils::state::DeployState;
 use crate::utils::{confirm, style};
 
 fn print_artifact_changes(
     runtime: &Runtime,
+    state: &DeployState,
     art: &crate::types::Artifact,
     plan: &crate::types::Plan,
 ) -> Result<()> {
     println!("Changes for {}:", art.id);
     for file in plan.files.iter().filter(|file| file.artifact_id == art.id) {
-        match files::classify(file)? {
-            Some(FileChange::Changed) => println!(
+        if let Some(change) = files::classify(runtime, state, file)? {
+            let (label, color) = change.label();
+            println!(
                 "  {} {} -> {}",
-                style("[change]", "33", runtime),
+                style(label, color, runtime),
                 runtime.display_path(&file.source).display(),
                 runtime.display_path(&file.display_target).display()
-            ),
-            Some(FileChange::New) => {
-                println!(
-                    "  {} {} -> {}",
-                    style("[new]", "32", runtime),
-                    runtime.display_path(&file.source).display(),
-                    runtime.display_path(&file.display_target).display()
-                );
-            }
-            None => {}
+            );
         }
     }
 
@@ -91,17 +88,34 @@ fn print_artifact_changes(
 pub fn run(runtime: &Runtime, args: &crate::cli::ApplyArgs) -> Result<()> {
     let plan = build_plan(runtime, args.artifact.as_deref())?;
 
+    let mut state = DeployState::load(runtime)?;
+
+    // Remember files that already match, and leave your own edits alone.
+    for file in &plan.files {
+        match files::classify(runtime, &state, file)? {
+            None => state.record(&file.display_target, &file.artifact_id, &file.bytes),
+            Some(change) if change.is_yours() && !args.force => println!(
+                "kept your change: {} {} (`dotted sync` saves it, `--force` undoes it)",
+                change.label().0,
+                runtime.display_path(&file.display_target).display()
+            ),
+            Some(_) => {}
+        }
+    }
+    state.save(runtime)?;
+
     let mut artifacts_to_apply = Vec::new();
     for art in &plan.artifacts {
-        if files::has_changes(&plan, &art.id)? {
+        if files::has_changes(runtime, &state, &plan, &art.id, args.force)? {
             artifacts_to_apply.push(art.clone());
         }
     }
 
     if artifacts_to_apply.is_empty() {
-        let external = apply_packages_and_downloads(runtime, &plan, args.yes)?;
+        let packages = print_package_commands(runtime, &plan)?;
         write_env_file(runtime, &plan, args.yes)?;
-        if !external {
+        let actions = external::run(runtime, &plan, args.yes)?;
+        if !packages && !actions {
             println!("No changes to apply.");
         }
         return Ok(());
@@ -109,7 +123,7 @@ pub fn run(runtime: &Runtime, args: &crate::cli::ApplyArgs) -> Result<()> {
 
     for art in artifacts_to_apply {
         if !args.yes {
-            print_artifact_changes(runtime, &art, &plan)?;
+            print_artifact_changes(runtime, &state, &art, &plan)?;
         }
 
         if !args.yes && !confirm(&format!("apply {}?", art.id), runtime.no_color)? {
@@ -117,11 +131,27 @@ pub fn run(runtime: &Runtime, args: &crate::cli::ApplyArgs) -> Result<()> {
         }
 
         for file in plan.files.iter().filter(|file| file.artifact_id == art.id) {
-            apply_file(runtime, file, args.yes)?;
+            let change = files::classify(runtime, &state, file)?;
+            if change.is_some_and(FileChange::is_yours) && !args.force {
+                continue;
+            }
+            if change == Some(FileChange::Conflict) && args.yes && !args.force {
+                println!(
+                    "skip conflict: {} (run without -y to choose, or use --force)",
+                    runtime.display_path(&file.display_target).display()
+                );
+                continue;
+            }
+            let update = change == Some(FileChange::Update);
+            if let Some(bytes) = apply_file(runtime, file, args.yes, update)? {
+                state.record(&file.display_target, &file.artifact_id, &bytes);
+                state.save(runtime)?;
+            }
         }
     }
-    apply_packages_and_downloads(runtime, &plan, args.yes)?;
+    print_package_commands(runtime, &plan)?;
     write_env_file(runtime, &plan, args.yes)?;
+    external::run(runtime, &plan, args.yes)?;
     print_plan_extras(runtime, &plan, None);
     Ok(())
 }

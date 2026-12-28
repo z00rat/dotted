@@ -12,16 +12,17 @@ command's `--help` for current command syntax.
   editing them.
 - Run `dotted deploy status` and `dotted deploy diff` to inspect planned file
   changes.
+- `dotted sync` saves system files the user edited back into artifacts. Ask
+  before running it with `--yes`.
 - Ask before running `dotted deploy apply`. It writes files to the user's home
   or system paths.
-- `dotted deploy apply` does not install packages, download binaries, or enable
-  services. It reports the commands or links for those actions. Show them to
-  the user; do not run them.
+- `dotted deploy apply` never installs packages; show the user those commands.
+  It does run downloads (with `curl`) and `systemctl` changes after asking, and
+  `--yes` skips the question, including for `sudo`.
 - `dotted artifact uninstall` can remove deployed files and paths listed in an
   artifact's `[config].remove`. Inspect those paths and get approval first.
 - `dotted workspace format` formats control TOML, adds missing `.gitignore`
-  lines, and asks before replacing a different `AGENTS.md`. It drops TOML
-  comments.
+  lines, and asks before replacing a different `AGENTS.md`. Comments are kept.
 - `dotted workspace doctor` can repair ownership when run as root. Do not run
   it with elevated permissions unless the user requests that repair.
 
@@ -72,17 +73,18 @@ install = "local"
 ```
 
 For an archive download, use `zip` instead of `url` and set `path` to the
-archive entry to extract. Set `install` to `local` or `system`. Dotted records
-these downloads but does not fetch them. The optional `hash` field is the file's
-BLAKE2b checksum from `b2sum`. The printed command verifies it before
-installing, and `deploy status` reports an installed file that does not match.
+archive entry to extract. Set `install` to `local` or `system`. `deploy apply`
+downloads into `/tmp`, verifies the optional `hash` (the BLAKE2b checksum from
+`b2sum`), then installs. `deploy status` reports a file that does not match.
+
+In `[services.user]` and `[services.system]`, `units` lists services that should
+be enabled, `disabled` and `masked` the other states.
 
 `[config].remove` lists paths that `artifact uninstall` removes recursively.
 Treat each listed path as destructive input and review it before uninstalling.
 
-Package and service entries describe desired state. Dotted checks installed
-packages and service state, then prints suggested commands for missing items.
-It does not run package managers, download commands, or `systemctl` changes.
+Package and service entries describe desired state. Dotted prints commands for
+missing packages and applies service states after asking.
 
 ## Useful checks
 

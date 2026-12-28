@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use crate::types::{DownloadSource, DownloadState, Plan, PlannedDownload, PlannedFile, Runtime};
+use crate::types::{Plan, PlannedFile, Runtime};
 use crate::utils::{
     backup_file, blake2_hex, confirm, native_package_command, preserve_source_permissions,
     show_file_diff, style,
@@ -25,7 +25,7 @@ fn resolve_conflict(
     file: &PlannedFile,
     can_update: bool,
 ) -> Result<ConflictAction> {
-    if !can_update {
+    if !can_update && file.link.is_none() {
         println!(
             "{} uses replacement values, so the repository file cannot be updated from it. Edit {} by hand.",
             file.display_target.display(),
@@ -106,25 +106,66 @@ pub(crate) fn write_file_as_root(target: &Path, bytes: &[u8]) -> Result<()> {
     }
 }
 
-pub(crate) fn apply_file(runtime: &Runtime, file: &PlannedFile, yes: bool) -> Result<()> {
+fn write_link(runtime: &Runtime, file: &PlannedFile, link: &Path) -> Result<()> {
+    crate::utils::link::make_link(link, &file.target)
+        .wrap_err_with(|| format!("link {}", file.display_target.display()))?;
+    println!(
+        "{} {} -> {}",
+        style("linked", "32;1", runtime),
+        file.display_target.display(),
+        link.display()
+    );
+    if !file.target.exists() {
+        println!(
+            "warning: {} points to something that does not exist",
+            file.display_target.display()
+        );
+    }
+    Ok(())
+}
+
+/// Writes one planned file. `update` means only the artifact changed, so there is no conflict
+/// to ask about. Returns the bytes now shared by the system and the artifact, if any.
+pub(crate) fn apply_file(
+    runtime: &Runtime,
+    file: &PlannedFile,
+    yes: bool,
+    update: bool,
+) -> Result<Option<Vec<u8>>> {
     if let Some(parent) = file.target.parent() {
         fs::create_dir_all(parent)?;
     }
-    if file.target.exists() {
-        let current = fs::read(&file.target)
-            .wrap_err_with(|| format!("read current file {}", file.display_target.display()))?;
+    let present = if file.link.is_some() {
+        fs::symlink_metadata(&file.target).is_ok()
+    } else {
+        file.target.exists()
+    };
+    if present {
+        if file.link.is_some() && file.target.is_dir() && !crate::utils::link::is_link(&file.target)
+        {
+            bail!(
+                "{} is a directory; move it before deploying a symlink there",
+                file.display_target.display()
+            );
+        }
+        let current =
+            crate::commands::deploy::files::read_current(runtime, file)?.unwrap_or_default();
         if current == file.bytes {
             println!(
                 "{} {}",
                 style("same", "32", runtime),
                 file.display_target.display()
             );
-            return Ok(());
+            return Ok(Some(current));
         }
-        if !yes {
+        if !yes && !update {
             show_file_diff(file, &current, runtime);
+            println!(
+                "Artifact copy: {}",
+                runtime.display_path(&file.source).display()
+            );
             // A difference between source and rendered bytes means replacements applied.
-            let can_update = fs::read(&file.source)? == file.bytes;
+            let can_update = file.link.is_none() && fs::read(&file.source)? == file.bytes;
             match resolve_conflict(runtime, file, can_update)? {
                 ConflictAction::Deploy => {}
                 ConflictAction::Keep => {
@@ -133,7 +174,7 @@ pub(crate) fn apply_file(runtime: &Runtime, file: &PlannedFile, yes: bool) -> Re
                         style("skip", "33", runtime),
                         file.display_target.display()
                     );
-                    return Ok(());
+                    return Ok(None);
                 }
                 ConflictAction::UpdateRepository => {
                     fs::write(&file.source, &current)?;
@@ -142,7 +183,7 @@ pub(crate) fn apply_file(runtime: &Runtime, file: &PlannedFile, yes: bool) -> Re
                         style("updated repository", "32", runtime),
                         runtime.display_path(&file.source).display()
                     );
-                    return Ok(());
+                    return Ok(Some(current));
                 }
                 ConflictAction::Abort => {
                     bail!(
@@ -161,6 +202,10 @@ pub(crate) fn apply_file(runtime: &Runtime, file: &PlannedFile, yes: bool) -> Re
         crate::utils::print_new_file_content(&file.display_target.to_string_lossy(), text, runtime);
     }
 
+    if let Some(link) = &file.link {
+        write_link(runtime, file, link)?;
+        return Ok(Some(file.bytes.clone()));
+    }
     if let Err(error) = fs::write(&file.target, &file.bytes) {
         if error.kind() == std::io::ErrorKind::PermissionDenied {
             println!("Permission denied for {}.", file.display_target.display());
@@ -179,14 +224,11 @@ pub(crate) fn apply_file(runtime: &Runtime, file: &PlannedFile, yes: bool) -> Re
         style("wrote", "32;1", runtime),
         file.display_target.display()
     );
-    Ok(())
+    Ok(Some(file.bytes.clone()))
 }
 
-pub(crate) fn apply_packages_and_downloads(
-    runtime: &Runtime,
-    plan: &Plan,
-    _yes: bool,
-) -> Result<bool> {
+/// Prints install commands for missing packages. Dotted never runs these.
+pub(crate) fn print_package_commands(runtime: &Runtime, plan: &Plan) -> Result<bool> {
     let mut commands = Vec::new();
     let dotted = crate::commands::lib::load_dotted(runtime)?;
     let package_commands = &dotted.config.package_commands;
@@ -222,57 +264,12 @@ pub(crate) fn apply_packages_and_downloads(
         commands.push(command);
     }
 
-    for download in &plan.downloads {
-        if download.state() == DownloadState::Installed {
-            continue;
-        }
-        if let Some(hash) = &download.hash {
-            let command = verified_download_command(download, hash);
-            println!("download: {command}");
-            commands.push(command);
-            continue;
-        }
-        let command = match &download.source {
-            DownloadSource::Url(url) => format!(
-                "curl --fail --location --output {} {}",
-                download.display_path.display(),
-                url
-            ),
-            DownloadSource::Zip { url, path } => format!(
-                "curl --fail --location --output archive.zip {} && unzip -p archive.zip {} > {}",
-                url,
-                path,
-                download.display_path.display()
-            ),
-        };
-        println!("download: {command}");
-        commands.push(command);
-    }
-
-    for (scope, service_set) in &plan.services {
-        let to_enable: Vec<_> = service_set
-            .iter()
-            .filter(|unit| !crate::utils::is_service_enabled(scope, unit))
-            .cloned()
-            .collect();
-        if !to_enable.is_empty() {
-            let prefix = if scope == "user" {
-                "systemctl --user enable --now"
-            } else {
-                "sudo systemctl enable --now"
-            };
-            let command = format!("{prefix} {}", to_enable.join(" "));
-            println!("services ({scope}): {command}");
-            commands.push(command);
-        }
-    }
-
     if !commands.is_empty() {
         println!();
         println!(
             "{}",
             style(
-                "COMMANDS PLANNED/EXECUTED FOR PACKAGES/DOWNLOADS/SERVICES:",
+                "Run these yourself to install missing packages:",
                 "36;1",
                 runtime
             )
@@ -282,26 +279,6 @@ pub(crate) fn apply_packages_and_downloads(
         }
     }
     Ok(!commands.is_empty())
-}
-
-/// Downloads to a `.part` file and installs it only if the `BLAKE2b` checksum matches.
-fn verified_download_command(download: &PlannedDownload, hash: &str) -> String {
-    let quote = |value: String| shell_escape::escape(value.into()).into_owned();
-    let destination = quote(download.display_path.display().to_string());
-    let part = quote(format!("{}.part", download.display_path.display()));
-    let check = quote(format!("{hash}  {}.part", download.display_path.display()));
-    let fetch = match &download.source {
-        DownloadSource::Url(url) => format!(
-            "curl --fail --location --output {part} {}",
-            quote(url.clone())
-        ),
-        DownloadSource::Zip { url, path } => format!(
-            "curl --fail --location --output archive.zip {} && unzip -p archive.zip {} > {part}",
-            quote(url.clone()),
-            quote(path.clone())
-        ),
-    };
-    format!("{fetch} && echo {check} | b2sum --check && chmod +x {part} && mv {part} {destination}")
 }
 
 const ENV_CHECKSUM: &str = "# dotted-checksum: ";

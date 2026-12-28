@@ -24,14 +24,28 @@ pub(crate) struct BinFile {
 
 #[derive(Clone, Debug, Deserialize, Serialize, Default)]
 pub(crate) struct ServiceSet {
-    #[serde(default)]
+    /// Units that should be enabled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) units: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) disabled: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) masked: Vec<String>,
+}
+
+impl ServiceSet {
+    pub(crate) fn all(&self) -> impl Iterator<Item = &String> {
+        self.units.iter().chain(&self.disabled).chain(&self.masked)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Default)]
 pub(crate) struct BinConfig {
     #[serde(default)]
     pub(crate) remove: Vec<String>,
+    /// Artifact folders adopted whole, so `sync` can find new files in them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) folders: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Default)]

@@ -112,6 +112,14 @@ pub(crate) fn print_new_file_content(title: &str, text: &str, runtime: &Runtime)
 }
 
 pub(crate) fn show_file_diff(file: &PlannedFile, current: &[u8], runtime: &Runtime) {
+    if let Some(link) = &file.link {
+        println!(
+            "symlink differs: system has `{}`, artifact has `{}`",
+            String::from_utf8_lossy(current),
+            link.display()
+        );
+        return;
+    }
     if let (Ok(old), Some(new)) = (String::from_utf8(current.to_vec()), &file.text) {
         print_line_diff("Current (on-disk)", "New (planned)", &old, new, runtime);
     } else {

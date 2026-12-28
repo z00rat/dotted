@@ -20,7 +20,27 @@ pub(crate) struct PlannedFile {
     pub(crate) target: PathBuf,
     pub(crate) display_target: PathBuf,
     pub(crate) text: Option<String>,
+    /// Set for a symlink; `bytes` then holds its fingerprint.
+    pub(crate) link: Option<PathBuf>,
     pub(crate) bytes: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ServiceState {
+    Enabled,
+    Disabled,
+    Masked,
+}
+
+impl ServiceState {
+    /// The `systemctl` verb that reaches this state.
+    pub(crate) fn verb(self) -> &'static str {
+        match self {
+            Self::Enabled => "enable",
+            Self::Disabled => "disable",
+            Self::Masked => "mask",
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -33,6 +53,8 @@ pub(crate) struct Plan {
     pub(crate) flatpaks: BTreeSet<String>,
     pub(crate) services: BTreeMap<String, BTreeSet<String>>,
     pub(crate) downloads: Vec<PlannedDownload>,
+    /// Wanted state per (scope, unit).
+    pub(crate) service_states: BTreeMap<(String, String), ServiceState>,
     pub(crate) ignored_folders: BTreeSet<PathBuf>,
     pub(crate) ignored_files: BTreeSet<PathBuf>,
     pub(crate) ignored_packages: BTreeSet<String>,
@@ -63,6 +85,10 @@ pub(crate) enum DownloadSource {
 }
 
 impl PlannedDownload {
+    pub(crate) fn is_system(&self) -> bool {
+        matches!(self.install, DownloadInstall::System)
+    }
+
     pub(crate) fn state(&self) -> DownloadState {
         if !self.install_path.exists() {
             return DownloadState::Missing;

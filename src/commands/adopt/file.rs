@@ -17,11 +17,14 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use crate::commands::deploy::files;
 use crate::commands::lib::{
-    artifact_relative_from_system_path, ensure_about_entry, repository_path, split_artifact_id,
+    artifact_relative_from_system_path, ensure_about_entry, offer_enable, repository_path,
+    split_artifact_id,
 };
 use crate::types::Runtime;
-use crate::utils::style;
+use crate::utils::state::DeployState;
+use crate::utils::{link, style};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MenuChoice {
@@ -110,14 +113,20 @@ pub(crate) fn select_path_for_ignore() -> Result<PathBuf> {
     }
 }
 
-fn copy_dir_all(runtime: &Runtime, artifact_id: &str, src: &Path, dst: &Path) -> Result<()> {
+fn copy_dir_all(
+    runtime: &Runtime,
+    artifact_id: &str,
+    src: &Path,
+    dst: &Path,
+    skip: &dyn Fn(&Path) -> Result<bool>,
+) -> Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         let dst_path = dst.join(entry.file_name());
         if entry.file_type()?.is_dir() {
-            copy_dir_all(runtime, artifact_id, &entry.path(), &dst_path)?;
-        } else {
+            copy_dir_all(runtime, artifact_id, &entry.path(), &dst_path, skip)?;
+        } else if !skip(&dst_path)? {
             copy_checked(runtime, artifact_id, &entry.path(), &dst_path)?;
         }
     }
@@ -137,6 +146,31 @@ fn copy_checked(
     src: &Path,
     destination: &Path,
 ) -> Result<Copied> {
+    if link::is_link(src) {
+        let system = fs::canonicalize(src.parent().unwrap_or_else(|| Path::new(".")))?
+            .join(src.file_name().unwrap_or_default());
+        let target = link::portable(runtime, &system, &fs::read_link(src)?);
+        if link::is_link(destination) && fs::read_link(destination)? == target {
+            return Ok(Copied::Unchanged);
+        }
+        if fs::symlink_metadata(destination).is_ok() {
+            match prompt_adopt_conflict(destination, runtime)? {
+                AdoptConflictAction::Overwrite => {}
+                AdoptConflictAction::Keep => return Ok(Copied::Kept),
+                AdoptConflictAction::Abort => {
+                    bail!(
+                        "aborted by user due to conflict in {}",
+                        destination.display()
+                    )
+                }
+            }
+        }
+        link::make_link(&target, destination)?;
+        return Ok(Copied::Written);
+    }
+    if link::is_link(destination) {
+        fs::remove_file(destination)?;
+    }
     if destination.exists() {
         let current = fs::read(destination)?;
         let bytes = fs::read(src)?;
@@ -149,6 +183,7 @@ fn copy_checked(
             target: destination.to_path_buf(),
             display_target: destination.to_path_buf(),
             text: String::from_utf8(bytes.clone()).ok(),
+            link: None,
             bytes,
         };
         crate::utils::show_file_diff(&planned_file, &current, runtime);
@@ -232,9 +267,10 @@ fn adopt_single_path(
     artifact_id: &str,
     src: &Path,
     destination: &Path,
+    skip: &dyn Fn(&Path) -> Result<bool>,
 ) -> Result<()> {
-    if src.is_dir() {
-        copy_dir_all(runtime, artifact_id, src, destination)?;
+    if src.is_dir() && !link::is_link(src) {
+        copy_dir_all(runtime, artifact_id, src, destination, skip)?;
     } else {
         match copy_checked(runtime, artifact_id, src, destination)? {
             Copied::Written => {}
@@ -260,7 +296,73 @@ fn adopt_single_path(
     Ok(())
 }
 
-pub fn run(runtime: &Runtime, artifact_id: &str, paths: Vec<PathBuf>) -> Result<()> {
+fn record_folders(
+    runtime: &Runtime,
+    artifact_dir: &Path,
+    adopted: &[(&PathBuf, PathBuf)],
+) -> Result<()> {
+    let folders: Vec<String> = adopted
+        .iter()
+        .filter(|(src, _)| src.is_dir() && !link::is_link(src))
+        .filter_map(|(src, _)| {
+            let relative = artifact_relative_from_system_path(runtime, src);
+            (!relative.as_os_str().is_empty()).then(|| relative.to_string_lossy().into_owned())
+        })
+        .collect();
+    let bin_path = artifact_dir.join(crate::types::BIN_TOML);
+    let mut bin: crate::types::BinFile = if bin_path.exists() {
+        crate::types::read_toml(&bin_path)?
+    } else {
+        crate::types::BinFile::default()
+    };
+    let before = bin.config.folders.len();
+    for folder in folders {
+        if !bin.config.folders.contains(&folder) {
+            bin.config.folders.push(folder);
+        }
+    }
+    if bin.config.folders.len() != before {
+        crate::types::write_toml(&bin_path, &bin)?;
+    }
+    Ok(())
+}
+
+/// Records adopted files as known, so a later edit shows up as yours.
+fn record_adopted(
+    runtime: &Runtime,
+    artifact_id: &str,
+    artifact_dir: &Path,
+    adopted: &[(&PathBuf, PathBuf)],
+) -> Result<()> {
+    let replace = crate::plan::load_settings(runtime)?.replace;
+    let mut state = DeployState::load(runtime)?;
+    for (_, destination) in adopted {
+        for entry in walkdir::WalkDir::new(destination).follow_root_links(false) {
+            let entry = entry?;
+            if !entry.file_type().is_file() && !entry.file_type().is_symlink() {
+                continue;
+            }
+            let relative = entry.path().strip_prefix(artifact_dir)?;
+            let (target, display) = crate::plan::map_artifact_path(runtime, relative)?;
+            if entry.file_type().is_symlink() {
+                let bytes = link::link_bytes(&fs::read_link(entry.path())?);
+                if link::fingerprint(runtime, &target).is_ok_and(|current| current == bytes) {
+                    state.record(&display, artifact_id, &bytes);
+                }
+                continue;
+            }
+            let bytes = fs::read(entry.path())?;
+            let rendered = crate::plan::text_with_replace(&bytes, &replace)
+                .map_or_else(|| bytes.clone(), String::into_bytes);
+            if rendered == bytes && fs::read(&target).is_ok_and(|current| current == bytes) {
+                state.record(&display, artifact_id, &bytes);
+            }
+        }
+    }
+    state.save(runtime)
+}
+
+pub(crate) fn adopt(runtime: &Runtime, artifact_id: &str, paths: Vec<PathBuf>) -> Result<()> {
     let (repo, artifact) = split_artifact_id(artifact_id)?;
     let target_paths = if !paths.is_empty() {
         paths
@@ -280,13 +382,48 @@ pub fn run(runtime: &Runtime, artifact_id: &str, paths: Vec<PathBuf>) -> Result<
         planned.push((src, destination));
     }
 
+    // Two enabled artifacts may not deploy the same path.
+    let others = files::owned_by_others(runtime, artifact_id)?;
+    let display = |destination: &Path| -> Result<PathBuf> {
+        let relative = destination.strip_prefix(&artifact_dir)?;
+        Ok(crate::plan::map_artifact_path(runtime, relative)?.1)
+    };
     for (src, destination) in &planned {
-        adopt_single_path(runtime, artifact_id, src, destination)?;
+        if (!src.is_dir() || link::is_link(src))
+            && let Some(owner) = others.get(&display(destination)?)
+        {
+            bail!(
+                "{} already belongs to {owner}. Disable it first.",
+                src.display()
+            );
+        }
+    }
+    let skip = |destination: &Path| -> Result<bool> {
+        let target = display(destination)?;
+        if let Some(owner) = others.get(&target) {
+            println!(
+                "skip {}: belongs to {owner}",
+                runtime.display_path(&target).display()
+            );
+            return Ok(true);
+        }
+        Ok(files::is_own_path(runtime, &target))
+    };
+
+    for (src, destination) in &planned {
+        adopt_single_path(runtime, artifact_id, src, destination, &skip)?;
     }
 
+    record_folders(runtime, &artifact_dir, &planned)?;
+    record_adopted(runtime, artifact_id, &artifact_dir, &planned)?;
     ensure_about_entry(runtime, repo, artifact)?;
     crate::utils::chown_path_tree_if_root(runtime, &repo_dir)?;
     Ok(())
+}
+
+pub fn run(runtime: &Runtime, artifact_id: &str, paths: Vec<PathBuf>) -> Result<()> {
+    adopt(runtime, artifact_id, paths)?;
+    offer_enable(runtime, artifact_id)
 }
 
 #[cfg(test)]
@@ -324,7 +461,13 @@ mod tests {
 
         run(&runtime, "/myart", vec![file1, file2]).unwrap();
 
-        assert!(artifact_dir.join("home/.config/app/file1.txt").exists());
-        assert!(artifact_dir.join("home/.config/app/file2.txt").exists());
+        assert_eq!(
+            fs::read_to_string(artifact_dir.join("home/.config/app/file1.txt")).unwrap(),
+            "content1"
+        );
+        assert_eq!(
+            fs::read_to_string(artifact_dir.join("home/.config/app/file2.txt")).unwrap(),
+            "content2"
+        );
     }
 }

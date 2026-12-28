@@ -64,10 +64,22 @@ pub fn run(runtime: &Runtime, timestamp: &str, path: Option<&Path>, yes: bool) -
     }
 
     if let Some(single) = path {
-        let logical = logical_path(runtime, single);
+        let mut logical = logical_path(runtime, single);
+        // A relative path means relative to home, as in the help examples.
+        let in_home = runtime.home_dir.join(single);
+        if single.is_relative()
+            && !single.starts_with("~")
+            && fs::symlink_metadata(root.join(in_home.strip_prefix("/").unwrap_or(&in_home)))
+                .is_ok()
+        {
+            logical = in_home;
+        }
         let mut source = root.join(logical.strip_prefix("/").unwrap_or(&logical));
         if fs::symlink_metadata(&source).is_err() {
             source = root.join(single.strip_prefix("/").unwrap_or(single));
+        }
+        if fs::symlink_metadata(&source).is_err() {
+            bail!("{} is not in backup {timestamp}", single.display());
         }
         restore_checked(runtime, &source, &logical, yes)?;
     } else {

@@ -71,7 +71,15 @@ pub fn run(runtime: &Runtime) -> Result<()> {
         let path = runtime.dotted_dir.join(&repo.name);
         let url = &repo.url;
         if path.exists() {
-            run_git(&path, ["pull", "--ff-only"])?;
+            if repo.tag.is_some() || repo.revision.is_some() {
+                // A pinned checkout is detached, so there is nothing to pull into.
+                run_git(&path, ["fetch", "--tags"])?;
+            } else {
+                if let Some(branch) = &repo.branch {
+                    run_git(&path, ["checkout", branch.as_str()])?;
+                }
+                run_git(&path, ["pull", "--ff-only"])?;
+            }
         } else {
             run_git(
                 &runtime.dotted_dir,

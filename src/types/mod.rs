@@ -14,7 +14,7 @@ pub(crate) use about_file::{AboutEntry, AboutFile};
 pub(crate) use bin_file::{BinFile, DownloadInstall, DownloadSpec};
 pub(crate) use dotted_file::{ColorSection, ConfigSection, DottedFile, RepoConfig};
 pub(crate) use plan::{
-    Artifact, DownloadSource, DownloadState, Plan, PlannedDownload, PlannedFile,
+    Artifact, DownloadSource, DownloadState, Plan, PlannedDownload, PlannedFile, ServiceState,
 };
 pub(crate) use runtime::Runtime;
 pub(crate) use settings_file::{IgnoreSection, Settings, SettingsFile};
@@ -64,7 +64,10 @@ where
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).wrap_err_with(|| format!("create {}", parent.display()))?;
     }
-    let content = toml::to_string_pretty(value)?;
+    let mut content = toml::to_string_pretty(value)?;
+    if let Ok(existing) = fs::read_to_string(path) {
+        content = crate::utils::toml_keep::carry_comments(&existing, &content);
+    }
     fs::write(path, content).wrap_err_with(|| format!("write {}", path.display()))
 }
 

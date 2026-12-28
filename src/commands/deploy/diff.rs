@@ -18,6 +18,7 @@ use color_eyre::eyre::Result;
 use crate::commands::deploy::files;
 use crate::plan::build_plan;
 use crate::types::Runtime;
+use crate::utils::state::DeployState;
 use crate::utils::{show_file_diff, style};
 
 pub fn run(runtime: &Runtime, artifact: Option<&str>, filter: Option<&str>) -> Result<()> {
@@ -38,7 +39,7 @@ pub fn run(runtime: &Runtime, artifact: Option<&str>, filter: Option<&str>) -> R
         if !matches_filter(&file.artifact_id) && !matches_filter(&path_str) {
             continue;
         }
-        match files::read_current(file)? {
+        match files::read_current(runtime, file)? {
             Some(current) if current != file.bytes => changed_files.push((file, current)),
             Some(_) => {}
             None => missing_files.push(file),
@@ -57,11 +58,13 @@ pub fn run(runtime: &Runtime, artifact: Option<&str>, filter: Option<&str>) -> R
         println!();
     }
 
+    let state = DeployState::load(runtime)?;
     for (file, current) in changed_files {
+        let who = files::classify(runtime, &state, file)?.map_or("", |change| change.label().0);
         let border = "━".repeat(80);
         println!("{}", style(&border, "33", runtime));
         println!(
-            "{}  {} ({})",
+            "{}  {} ({}) {who}",
             style("[diff]", "33;1", runtime),
             style(
                 &runtime.display_path(&file.display_target).to_string_lossy(),
