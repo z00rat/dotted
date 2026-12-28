@@ -4,6 +4,13 @@ A simple, templateless, multi-[device|repo|user|distro] dotfile manager that is 
 
 Dotted uses plain files and TOML configuration, with no templates. It also tracks packages, downloads, and systemd services. It prints package commands for you to run, and after asking it downloads files and sets service states.
 
+## Documentation
+
+- [Tutorial: your first config file](docs/getting-started.md)
+- [How to do everyday tasks](docs/how-to.md)
+- [How dotted decides what to change](docs/how-apply-decides.md)
+- [Reference](docs/reference.md)
+
 ## Install
 
 Dotted requires Rust and Cargo.
@@ -46,11 +53,11 @@ A workspace lives at `~/.local/share/dotted` by default. It contains workspace s
 
 An artifact groups files and optional dependency declarations. Top-level folders map to system paths:
 
-| Artifact path | Target |
-| --- | --- |
-| `home/.bashrc` | `~/.bashrc` |
+| Artifact path              | Target                      |
+| -------------------------- | --------------------------- |
+| `home/.bashrc`             | `~/.bashrc`                 |
 | `root/.config/tool/config` | `/root/.config/tool/config` |
-| `etc/example.conf` | `/etc/example.conf` |
+| `etc/example.conf`         | `/etc/example.conf`         |
 
 The workspace applies settings in this order, from general to specific:
 
