@@ -7,6 +7,7 @@ use std::process::Command;
 use walkdir::WalkDir;
 
 use crate::plan::{normalize_arch, plan_download};
+use crate::types::DownloadState;
 use crate::types::{
     ABOUT_TOML, AboutEntry, AboutFile, Artifact, BIN_TOML, DOTTED_TOML, DottedFile, LOCAL_TOML,
     Plan, RepoConfig, Runtime, SETTINGS_DIR,
@@ -144,10 +145,10 @@ fn print_plan_downloads(runtime: &Runtime, plan: &Plan) {
         println!("  {status} flatpak             {flatpak}");
     }
     for download in &plan.downloads {
-        let (label, color) = if download.install_path.exists() {
-            ("[installed]", "34")
-        } else {
-            ("[missing]", "32")
+        let (label, color) = match download.state() {
+            DownloadState::Installed => ("[installed]", "34"),
+            DownloadState::Missing => ("[missing]", "32"),
+            DownloadState::Mismatch => ("[mismatch]", "31"),
         };
         let status = style(&format!("{label:<11}"), color, runtime);
         println!(

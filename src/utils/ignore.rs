@@ -97,7 +97,9 @@ pub(crate) fn select_entry(
             print!("Enter number to remove: ");
             std::io::Write::flush(&mut std::io::stdout())?;
             let mut line = String::new();
-            std::io::stdin().read_line(&mut line)?;
+            if std::io::stdin().read_line(&mut line)? == 0 {
+                color_eyre::eyre::bail!("no selection made");
+            }
             if let Some(index) = line
                 .trim()
                 .parse::<usize>()

@@ -46,7 +46,7 @@ fn run_with_cli(cli: Cli) -> Result<()> {
                 category.as_ref().map(crate::cli::DoctorCategory::as_str),
                 &format,
             ),
-            WorkspaceCommands::Format => commands::workspace::format::run(&runtime),
+            WorkspaceCommands::Format { yes } => commands::workspace::format::run(&runtime, yes),
         },
         Commands::Artifact(sub) => match sub {
             ArtifactCommands::List {
@@ -128,7 +128,7 @@ fn run_with_cli(cli: Cli) -> Result<()> {
             RepoCommands::Add { name, git_url } => {
                 commands::repo::add::run(&runtime, &name, &git_url)
             }
-            RepoCommands::Remove { name } => commands::repo::remove::run(&runtime, &name),
+            RepoCommands::Remove { name, yes } => commands::repo::remove::run(&runtime, &name, yes),
             RepoCommands::About { name } => commands::repo::about::run(&runtime, &name),
         },
         Commands::Ignore(sub) => match sub {
@@ -176,9 +176,11 @@ fn run_with_cli(cli: Cli) -> Result<()> {
                 filter.as_deref(),
                 &format,
             ),
-            BackupCommands::Restore { timestamp, path } => {
-                commands::backup::restore::run(&runtime, &timestamp, path.as_deref())
-            }
+            BackupCommands::Restore {
+                timestamp,
+                path,
+                yes,
+            } => commands::backup::restore::run(&runtime, &timestamp, path.as_deref(), yes),
         },
         Commands::Shell(sub) => match sub {
             ShellCommands::Env { shell } => commands::shell::env::run(&runtime, shell),

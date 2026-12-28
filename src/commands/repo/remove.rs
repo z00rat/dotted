@@ -8,7 +8,7 @@
 ///
 /// Decisions & Logic Branches:
 /// - Fails if the repository is not found in the `[[repo]]` entries of `[dotted].toml`.
-/// - Asks for confirmation before removing.
+/// - Asks for confirmation before removing (`-y` skips).
 /// - Saves changes to `[dotted].toml`.
 /// - Disables all enabled artifacts in settings that belong to the removed repository (matching artifact IDs prefixed with `name/`).
 /// - Prints a warning that the actual repository directory remains on disk (does not delete files automatically).
@@ -19,7 +19,7 @@ use crate::commands::lib::{load_dotted, settings_path};
 use crate::types::{Runtime, SettingsFile};
 use crate::utils::confirm;
 
-pub fn run(runtime: &Runtime, name: &str) -> Result<()> {
+pub fn run(runtime: &Runtime, name: &str, yes: bool) -> Result<()> {
     let mut dotted = load_dotted(runtime)?;
 
     let is_other = dotted.repos.iter().any(|r| r.name == name);
@@ -28,10 +28,12 @@ pub fn run(runtime: &Runtime, name: &str) -> Result<()> {
         bail!("Repository '{name}' not found in configuration.");
     }
 
-    if !confirm(
-        &format!("Remove repository '{name}' from configuration?"),
-        runtime.no_color,
-    )? {
+    if !yes
+        && !confirm(
+            &format!("Remove repository '{name}' from configuration?"),
+            runtime.no_color,
+        )?
+    {
         return Ok(());
     }
     dotted.repos.retain(|r| r.name != name);

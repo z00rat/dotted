@@ -113,11 +113,11 @@ fn collect_enabled_artifacts(runtime: &Runtime, only: Option<&str>) -> Result<Ve
     };
     let mut artifacts = Vec::new();
     for id in ids {
-        let artifact = discovered
-            .get(&id)
-            .cloned()
-            .ok_or_else(|| anyhow!("enabled artifact {id} was not found"))?;
-        artifacts.push(artifact);
+        match discovered.get(&id) {
+            Some(artifact) => artifacts.push(artifact.clone()),
+            None if only.is_some() => bail!("artifact not found: {id}"),
+            None => eprintln!("warning: skipping enabled artifact {id}: not found"),
+        }
     }
     artifacts.sort_by(|left, right| left.id.cmp(&right.id));
     Ok(artifacts)
@@ -360,7 +360,14 @@ pub(crate) fn plan_download(
         DownloadInstall::Local => display_path.clone(),
         DownloadInstall::System => runtime.resolve_abs_target(&display_path),
     };
+    let hash = spec.hash.as_ref().map(|hash| hash.to_ascii_lowercase());
+    if let Some(hash) = &hash
+        && (hash.len() != 128 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        bail!("download hash for {artifact_id}/{arch} must be a BLAKE2b checksum from b2sum");
+    }
     Ok(PlannedDownload {
+        hash,
         artifact_id: artifact_id.to_string(),
         source,
         install: spec.install.clone(),

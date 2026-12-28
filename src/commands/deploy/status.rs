@@ -21,7 +21,7 @@ use crate::cli::OutputFormat;
 use crate::commands::deploy::files::{self, FileChange};
 use crate::commands::lib::print_plan_extras;
 use crate::plan::build_plan;
-use crate::types::Runtime;
+use crate::types::{DownloadState, Runtime};
 use crate::utils::style;
 
 fn print_artifact_files_status(
@@ -125,10 +125,10 @@ fn print_artifact_downloads(runtime: &Runtime, plan: &crate::types::Plan, artifa
     }
     println!("    downloads:");
     for download in downloads {
-        let tag = if download.install_path.exists() {
-            style("[installed]", "34", runtime)
-        } else {
-            style("[missing]", "32", runtime)
+        let tag = match download.state() {
+            DownloadState::Installed => style("[installed]", "34", runtime),
+            DownloadState::Missing => style("[missing]", "32", runtime),
+            DownloadState::Mismatch => style("[mismatch]", "31", runtime),
         };
         println!(
             "      {tag} {} -> {}",
@@ -269,6 +269,7 @@ fn structured_downloads(runtime: &Runtime, plan: &crate::types::Plan) -> serde_j
                 "path": runtime.display_path(&download.display_path).display().to_string(),
                 "install": install,
                 "installed": download.install_path.exists(),
+                "hash_mismatch": download.state() == DownloadState::Mismatch,
             })
         })
         .collect::<Vec<_>>();

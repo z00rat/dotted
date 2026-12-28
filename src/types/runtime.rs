@@ -118,6 +118,15 @@ impl Runtime {
         }
     }
 
+    /// Real location of a system path: home paths stay put, others go under the root dir.
+    pub(crate) fn resolve_logical(&self, path: &Path) -> PathBuf {
+        if path.starts_with(&self.home_dir) {
+            path.to_path_buf()
+        } else {
+            self.resolve_abs_target(path)
+        }
+    }
+
     pub(crate) fn display_path(&self, path: &Path) -> PathBuf {
         if let Ok(rest) = path.strip_prefix(&self.home_dir) {
             return PathBuf::from("~").join(rest);

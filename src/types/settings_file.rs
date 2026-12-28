@@ -60,8 +60,16 @@ impl Settings {
     }
 
     pub(crate) fn merge_file(&mut self, file: SettingsFile) {
-        self.enable.extend(file.artifacts.enable);
-        self.disable.extend(file.artifacts.disable);
+        // Files merge from general to specific, so this file overrides earlier ones.
+        // Within one file, disable wins.
+        for id in file.artifacts.enable {
+            self.disable.remove(&id);
+            self.enable.insert(id);
+        }
+        for id in file.artifacts.disable {
+            self.enable.remove(&id);
+            self.disable.insert(id);
+        }
         self.ignore_folders.extend(file.ignore.folder);
         self.ignore_files.extend(file.ignore.file);
         self.ignore_packages.extend(file.ignore.package);

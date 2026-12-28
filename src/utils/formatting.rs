@@ -58,14 +58,15 @@ pub(crate) fn is_terminal_color(value: &str) -> bool {
 
 pub(crate) fn confirm(prompt: &str, no_color: bool) -> Result<bool> {
     if no_color {
-        print!("{prompt}");
+        print!("{prompt} [y/N] ");
         io::stdout().flush()?;
         let mut line = String::new();
         io::stdin().read_line(&mut line)?;
         let answer = line.trim().to_ascii_lowercase();
-        Ok(answer.is_empty() || answer == "y" || answer == "yes")
+        Ok(answer == "y" || answer == "yes")
     } else {
         cliclack::confirm(prompt)
+            .initial_value(false)
             .interact()
             .map_err(|e| color_eyre::eyre::Report::msg(e.to_string()))
     }

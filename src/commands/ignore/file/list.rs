@@ -113,8 +113,7 @@ fn classify_item_status(
     } else if is_dir {
         if has_tracked(path) {
             let dir_entries = std::fs::read_dir(path)
-                .map(|rd| rd.filter_map(Result::ok).collect::<Vec<_>>())
-                .unwrap_or_default();
+                .map_or_default(|rd| rd.filter_map(Result::ok).collect::<Vec<_>>());
             let all_tracked = !dir_entries.is_empty()
                 && dir_entries.iter().all(|e| {
                     let p = e.path();

@@ -17,7 +17,6 @@
 /// - Automatically calls `artifact disable` at the end to disable the artifact in settings.
 use color_eyre::eyre::{Result, bail};
 use std::fs;
-use std::path::PathBuf;
 
 use crate::commands::lib::{collect_claims, print_unclaimed_hints};
 use crate::plan::build_plan;
@@ -43,12 +42,9 @@ fn preview_removal(runtime: &Runtime, target_plan: &Plan) -> Result<()> {
         }
     }
     for path_str in &target_plan.artifacts[0].bin.config.remove {
-        let path = runtime.resolve_tilde(path_str);
-        let display_path = if let Ok(rest) = path.strip_prefix(&runtime.home_dir) {
-            PathBuf::from("~").join(rest)
-        } else {
-            path.clone()
-        };
+        let logical = runtime.resolve_tilde(path_str);
+        let path = runtime.resolve_logical(&logical);
+        let display_path = runtime.display_path(&logical);
         if path.exists() {
             if path.is_dir() {
                 println!("  - directory (remove): {}", display_path.display());
@@ -87,20 +83,16 @@ fn perform_removal(runtime: &Runtime, target_plan: &Plan) -> Result<()> {
     }
 
     for path_str in &target_plan.artifacts[0].bin.config.remove {
-        let path = runtime.resolve_tilde(path_str);
-        let display_path = if let Ok(rest) = path.strip_prefix(&runtime.home_dir) {
-            PathBuf::from("~").join(rest)
-        } else {
-            path.clone()
-        };
+        let logical = runtime.resolve_tilde(path_str);
+        let path = runtime.resolve_logical(&logical);
         if path.exists() {
-            backup_file(runtime, &path, &display_path)?;
+            backup_file(runtime, &path, &logical)?;
             if path.is_dir() {
                 fs::remove_dir_all(&path)?;
             } else {
                 fs::remove_file(&path)?;
             }
-            println!("Removed {}", display_path.display());
+            println!("Removed {}", runtime.display_path(&logical).display());
         }
     }
     Ok(())

@@ -54,10 +54,10 @@ An artifact groups files and optional dependency declarations. Top-level folders
 
 The workspace applies settings in this order, from general to specific:
 
-1. `settings/[device]/[user].toml`
-2. `settings/[device]/<user>.toml`
-3. `settings/<device>/[user].toml`
-4. `settings/<device>/<user>.toml`
+1. `[settings]/[device]/[user].toml`
+2. `[settings]/[device]/<user>.toml`
+3. `[settings]/<device>/[user].toml`
+4. `[settings]/<device>/<user>.toml`
 
 Later settings override earlier ones. Dotted detects the device, user, and supported distribution, or accepts overrides with `--device`, `--user`, and `--distro`.
 
@@ -66,14 +66,14 @@ Later settings override earlier ones. Dotted detects the device, user, and suppo
 ```text
 ~/.local/share/dotted/
 ├── [dotted].toml
-├── settings/
+├── [settings]/
 │   ├── [device]/
 │   │   ├── [user].toml
 │   │   └── <user>.toml
 │   └── <device>/
 │       ├── [user].toml
 │       └── <user>.toml
-├── artifacts/
+├── [artifacts]/
 │   └── <local-artifact>/
 └── <repo>/
     ├── [about].toml

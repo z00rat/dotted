@@ -110,19 +110,67 @@ pub(crate) fn select_path_for_ignore() -> Result<PathBuf> {
     }
 }
 
-fn copy_dir_all(src: &Path, dst: &Path) -> Result<()> {
+fn copy_dir_all(runtime: &Runtime, artifact_id: &str, src: &Path, dst: &Path) -> Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
-        let ty = entry.file_type()?;
         let dst_path = dst.join(entry.file_name());
-        if ty.is_dir() {
-            copy_dir_all(&entry.path(), &dst_path)?;
+        if entry.file_type()?.is_dir() {
+            copy_dir_all(runtime, artifact_id, &entry.path(), &dst_path)?;
         } else {
-            fs::copy(entry.path(), dst_path)?;
+            copy_checked(runtime, artifact_id, &entry.path(), &dst_path)?;
         }
     }
     Ok(())
+}
+
+enum Copied {
+    Written,
+    Unchanged,
+    Kept,
+}
+
+/// Copies one file, asking before it replaces a different one.
+fn copy_checked(
+    runtime: &Runtime,
+    artifact_id: &str,
+    src: &Path,
+    destination: &Path,
+) -> Result<Copied> {
+    if destination.exists() {
+        let current = fs::read(destination)?;
+        let bytes = fs::read(src)?;
+        if current == bytes {
+            return Ok(Copied::Unchanged);
+        }
+        let planned_file = crate::types::PlannedFile {
+            artifact_id: artifact_id.to_string(),
+            source: src.to_path_buf(),
+            target: destination.to_path_buf(),
+            display_target: destination.to_path_buf(),
+            text: String::from_utf8(bytes.clone()).ok(),
+            bytes,
+        };
+        crate::utils::show_file_diff(&planned_file, &current, runtime);
+        match prompt_adopt_conflict(destination, runtime)? {
+            AdoptConflictAction::Overwrite => {}
+            AdoptConflictAction::Keep => {
+                println!("{} {}", style("skip", "33", runtime), destination.display());
+                return Ok(Copied::Kept);
+            }
+            AdoptConflictAction::Abort => {
+                bail!(
+                    "aborted by user due to conflict in {}",
+                    destination.display()
+                );
+            }
+        }
+    }
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::copy(src, destination)?;
+    Ok(Copied::Written)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,7 +188,9 @@ fn prompt_adopt_conflict_no_color(destination: &Path) -> Result<AdoptConflictAct
         );
         std::io::Write::flush(&mut std::io::stdout())?;
         let mut line = String::new();
-        std::io::stdin().read_line(&mut line)?;
+        if std::io::stdin().read_line(&mut line)? == 0 {
+            return Ok(AdoptConflictAction::Abort);
+        }
         match line.trim().to_ascii_lowercase().as_str() {
             "r" | "right" | "y" | "yes" => return Ok(AdoptConflictAction::Overwrite),
             "l" | "left" | "n" | "no" => return Ok(AdoptConflictAction::Keep),
@@ -166,6 +216,7 @@ fn prompt_adopt_conflict(destination: &Path, runtime: &Runtime) -> Result<AdoptC
                 "",
             )
             .item(AdoptConflictAction::Abort, "Abort adoption", "")
+            .initial_value(AdoptConflictAction::Abort)
             .interact()
             .map_err(|e| color_eyre::eyre::Report::msg(e.to_string()))?;
 
@@ -183,12 +234,12 @@ fn adopt_single_path(
     destination: &Path,
 ) -> Result<()> {
     if src.is_dir() {
-        copy_dir_all(src, destination)?;
+        copy_dir_all(runtime, artifact_id, src, destination)?;
     } else {
-        if destination.exists() {
-            let current_dst_bytes = fs::read(destination)?;
-            let src_bytes = fs::read(src)?;
-            if current_dst_bytes == src_bytes {
+        match copy_checked(runtime, artifact_id, src, destination)? {
+            Copied::Written => {}
+            Copied::Kept => return Ok(()),
+            Copied::Unchanged => {
                 println!(
                     "Adopted {} into {} ({})",
                     style(&src.to_string_lossy(), "32", runtime),
@@ -197,39 +248,7 @@ fn adopt_single_path(
                 );
                 return Ok(());
             }
-
-            let display_target = destination.to_path_buf();
-            let planned_file = crate::types::PlannedFile {
-                artifact_id: artifact_id.to_string(),
-                source: src.to_path_buf(),
-                target: destination.to_path_buf(),
-                display_target,
-                bytes: src_bytes,
-                text: String::from_utf8(fs::read(src)?).ok(),
-            };
-
-            crate::utils::show_file_diff(&planned_file, &current_dst_bytes, runtime);
-
-            let action = prompt_adopt_conflict(destination, runtime)?;
-            match action {
-                AdoptConflictAction::Overwrite => {}
-                AdoptConflictAction::Keep => {
-                    println!("{} {}", style("skip", "33", runtime), destination.display());
-                    return Ok(());
-                }
-                AdoptConflictAction::Abort => {
-                    bail!(
-                        "aborted by user due to conflict in {}",
-                        destination.display()
-                    );
-                }
-            }
         }
-
-        if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::copy(src, destination)?;
     }
     crate::utils::ensure_user_writable(destination)?;
     crate::utils::chown_path_tree_if_root(runtime, destination)?;

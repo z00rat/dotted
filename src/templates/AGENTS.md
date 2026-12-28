@@ -19,9 +19,9 @@ command's `--help` for current command syntax.
   the user; do not run them.
 - `dotted artifact uninstall` can remove deployed files and paths listed in an
   artifact's `[config].remove`. Inspect those paths and get approval first.
-- `dotted workspace format` formats control TOML and rewrites `AGENTS.md` from
-  the installed template. Check its effects before using it in a customized
-  workspace.
+- `dotted workspace format` formats control TOML, adds missing `.gitignore`
+  lines, and asks before replacing a different `AGENTS.md`. It drops TOML
+  comments.
 - `dotted workspace doctor` can repair ownership when run as root. Do not run
   it with elevated permissions unless the user requests that repair.
 
@@ -43,8 +43,8 @@ Settings load in this order:
 3. `[settings]/<device>/[user].toml`
 4. `[settings]/<device>/<user>.toml`
 
-The `enable`, `disable`, and `ignore` lists accumulate across these files. If
-an artifact appears in both `enable` and `disable`, it stays disabled. Later
+For `enable` and `disable`, a later file overrides an earlier one. If one file
+lists an artifact in both, it is disabled. `ignore` lists accumulate. Later
 `replace` and `env` values replace earlier values with the same key.
 
 ## Artifact manifest fields
@@ -73,7 +73,9 @@ install = "local"
 
 For an archive download, use `zip` instead of `url` and set `path` to the
 archive entry to extract. Set `install` to `local` or `system`. Dotted records
-these downloads but does not fetch them or verify the optional `hash` field.
+these downloads but does not fetch them. The optional `hash` field is the file's
+BLAKE2b checksum from `b2sum`. The printed command verifies it before
+installing, and `deploy status` reports an installed file that does not match.
 
 `[config].remove` lists paths that `artifact uninstall` removes recursively.
 Treat each listed path as destructive input and review it before uninstalling.

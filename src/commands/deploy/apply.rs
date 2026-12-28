@@ -5,8 +5,9 @@
 ///
 /// Variations:
 /// 1. `artifact` provided: Applies only changes and dependencies associated with that specific artifact.
-/// 2. `-y` / `--yes` provided: Skips the file-write confirmation prompt.
-/// 3. `-y` not provided: Asks once before pending file writes.
+/// 2. `-y` / `--yes` provided: Skips every confirmation prompt.
+/// 3. `-y` not provided: Asks per artifact, and before replacing a differing or hand-edited file.
+///    Only an explicit yes proceeds; Enter or end of input declines.
 ///
 /// Decisions & Logic Branches:
 /// - Builds the deployment plan and checks for changes:
@@ -23,7 +24,7 @@ use crate::commands::deploy::files::{self, FileChange};
 use crate::commands::deployment::{apply_file, apply_packages_and_downloads, write_env_file};
 use crate::commands::lib::print_plan_extras;
 use crate::plan::build_plan;
-use crate::types::{DownloadInstall, Runtime};
+use crate::types::{DownloadInstall, DownloadState, Runtime};
 use crate::utils::{confirm, style};
 
 fn print_artifact_changes(
@@ -66,7 +67,7 @@ fn print_artifact_changes(
         }
     }
     for download in plan.downloads.iter().filter(|d| d.artifact_id == art.id) {
-        if !download.install_path.exists() {
+        if download.state() != DownloadState::Installed {
             let install = match download.install {
                 DownloadInstall::Local => "local",
                 DownloadInstall::System => "system",
@@ -99,7 +100,7 @@ pub fn run(runtime: &Runtime, args: &crate::cli::ApplyArgs) -> Result<()> {
 
     if artifacts_to_apply.is_empty() {
         let external = apply_packages_and_downloads(runtime, &plan, args.yes)?;
-        write_env_file(runtime, &plan)?;
+        write_env_file(runtime, &plan, args.yes)?;
         if !external {
             println!("No changes to apply.");
         }
@@ -120,7 +121,7 @@ pub fn run(runtime: &Runtime, args: &crate::cli::ApplyArgs) -> Result<()> {
         }
     }
     apply_packages_and_downloads(runtime, &plan, args.yes)?;
-    write_env_file(runtime, &plan)?;
+    write_env_file(runtime, &plan, args.yes)?;
     print_plan_extras(runtime, &plan, None);
     Ok(())
 }

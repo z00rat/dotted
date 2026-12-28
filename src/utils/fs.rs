@@ -37,6 +37,18 @@ pub(crate) fn preserve_source_permissions(source: &Path, target: &Path) -> Resul
     Ok(())
 }
 
+/// `BLAKE2b`-512 as lowercase hex, the same value `b2sum` prints.
+pub(crate) fn blake2_hex(bytes: &[u8]) -> String {
+    use blake2::{Blake2b512, Digest};
+    use std::fmt::Write as _;
+    Blake2b512::digest(bytes)
+        .iter()
+        .fold(String::new(), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        })
+}
+
 pub(crate) fn backup_file(
     runtime: &crate::types::Runtime,
     target: &Path,

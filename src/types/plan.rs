@@ -46,6 +46,14 @@ pub(crate) struct PlannedDownload {
     pub(crate) install: DownloadInstall,
     pub(crate) install_path: PathBuf,
     pub(crate) display_path: PathBuf,
+    pub(crate) hash: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DownloadState {
+    Missing,
+    Installed,
+    Mismatch,
 }
 
 #[derive(Clone, Debug)]
@@ -55,6 +63,21 @@ pub(crate) enum DownloadSource {
 }
 
 impl PlannedDownload {
+    pub(crate) fn state(&self) -> DownloadState {
+        if !self.install_path.exists() {
+            return DownloadState::Missing;
+        }
+        let matches = self.hash.as_ref().is_none_or(|hash| {
+            std::fs::read(&self.install_path)
+                .is_ok_and(|bytes| *hash == crate::utils::blake2_hex(&bytes))
+        });
+        if matches {
+            DownloadState::Installed
+        } else {
+            DownloadState::Mismatch
+        }
+    }
+
     pub(crate) fn url_or_zip_url(&self) -> &str {
         match &self.source {
             DownloadSource::Url(url) | DownloadSource::Zip { url, .. } => url.as_str(),

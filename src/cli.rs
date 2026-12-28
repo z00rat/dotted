@@ -168,7 +168,10 @@ pub(crate) enum WorkspaceCommands {
         format: OutputFormat,
     },
     #[command(about = "Format all dotted TOML configuration files in the workspace")]
-    Format,
+    Format {
+        #[arg(short, long, help = "Replace an edited AGENTS.md without asking")]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -298,6 +301,8 @@ pub(crate) enum RepoCommands {
     Remove {
         #[arg(help = "Name of the repository to remove")]
         name: String,
+        #[arg(short, long, help = "Remove without asking")]
+        yes: bool,
     },
     #[command(about = "Show metadata of a repository")]
     About {
@@ -402,6 +407,8 @@ pub(crate) enum BackupCommands {
         timestamp: String,
         #[arg(help = "Optional single path to restore")]
         path: Option<PathBuf>,
+        #[arg(short, long, help = "Overwrite changed files without asking")]
+        yes: bool,
     },
 }
 

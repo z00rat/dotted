@@ -667,7 +667,7 @@ fn repo_list_about_and_remove_manage_configuration() {
 
     fixture
         .cmd()
-        .args(["repo", "remove", "repo2"])
+        .args(["repo", "remove", "repo2", "--yes"])
         .assert()
         .success();
 
@@ -1383,4 +1383,258 @@ fn backup_restore_reverts_file_to_previous_snapshot() {
         let restored = fs::read_to_string(&git_config_path).unwrap();
         assert_eq!(restored, original);
     }
+}
+
+#[test]
+fn closed_input_never_counts_as_yes() {
+    let fixture = Fixture::new();
+    let target = fixture.home.join(".config/git/config");
+
+    fixture.cmd().args(["deploy", "apply"]).assert().success();
+    assert!(!target.exists());
+
+    fixture
+        .cmd()
+        .args(["deploy", "apply", "--yes"])
+        .assert()
+        .success();
+    fixture
+        .cmd()
+        .args(["artifact", "uninstall", "/git"])
+        .assert()
+        .success();
+    assert!(target.exists());
+}
+
+#[test]
+fn removed_paths_restore_to_their_real_location() {
+    let fixture = Fixture::new();
+    let manifest = fixture.meta.join("[artifacts]/git/[bin].toml");
+    let mut content = fs::read_to_string(&manifest).unwrap();
+    content.push_str("\n[config]\nremove = [\"~/.somefile\"]\n");
+    fs::write(&manifest, content).unwrap();
+    let file = fixture.home.join(".somefile");
+    fs::write(&file, "keep me").unwrap();
+
+    fixture
+        .cmd()
+        .args(["artifact", "uninstall", "/git", "--yes"])
+        .assert()
+        .success();
+    assert!(!file.exists());
+
+    let snapshot = fs::read_dir(fixture.home.join(".cache/dotted/backups"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name()
+        .into_string()
+        .unwrap();
+    fixture
+        .cmd()
+        .args(["backup", "restore", &snapshot])
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "keep me");
+
+    // A changed file is only overwritten with --yes.
+    fs::write(&file, "newer").unwrap();
+    fixture
+        .cmd()
+        .args(["backup", "restore", &snapshot])
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "newer");
+    fixture
+        .cmd()
+        .args(["backup", "restore", &snapshot, "~/.somefile", "--yes"])
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "keep me");
+}
+
+#[test]
+fn closed_input_aborts_a_deploy_conflict() {
+    let fixture = Fixture::new();
+    let target = fixture.home.join(".config/git/config");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::write(&target, "mine").unwrap();
+
+    // "y" answers the artifact prompt, then input ends at the conflict prompt.
+    fixture
+        .cmd()
+        .args(["deploy", "apply", "/git"])
+        .write_stdin("y\n")
+        .timeout(std::time::Duration::from_secs(10))
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("aborted"));
+    assert_eq!(fs::read_to_string(&target).unwrap(), "mine");
+}
+
+#[test]
+fn workspace_format_keeps_custom_files() {
+    let fixture = Fixture::new();
+    let gitignore = fixture.meta.join(".gitignore");
+    let agents = fixture.meta.join("AGENTS.md");
+    fs::write(&gitignore, "*\n!keep-me\n").unwrap();
+    fs::write(&agents, "my notes").unwrap();
+
+    fixture
+        .cmd()
+        .args(["workspace", "format"])
+        .assert()
+        .success();
+    let ignored = fs::read_to_string(&gitignore).unwrap();
+    assert!(ignored.starts_with("*\n!keep-me\n"));
+    assert!(ignored.contains("!AGENTS.md"));
+    assert_eq!(fs::read_to_string(&agents).unwrap(), "my notes");
+
+    fixture
+        .cmd()
+        .args(["workspace", "format", "--yes"])
+        .assert()
+        .success();
+    assert_ne!(fs::read_to_string(&agents).unwrap(), "my notes");
+}
+
+#[test]
+fn missing_enabled_artifact_is_skipped_with_a_warning() {
+    let fixture = Fixture::new();
+    fs::remove_dir_all(fixture.meta.join("[artifacts]/git")).unwrap();
+
+    fixture
+        .cmd()
+        .args(["deploy", "status"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("skipping enabled artifact /git"))
+        .stdout(predicate::str::contains("repo2/neovim"));
+}
+
+#[test]
+fn more_specific_settings_override_a_general_disable() {
+    let fixture = Fixture::new();
+    let general = fixture.meta.join("[settings]/[device]/[user].toml");
+    let specific = fixture.meta.join("[settings]/laptop/user1.toml");
+    fs::create_dir_all(general.parent().unwrap()).unwrap();
+    fs::create_dir_all(specific.parent().unwrap()).unwrap();
+    fs::write(&general, "[artifacts]\ndisable = [\"/git\"]\n").unwrap();
+    fs::write(&specific, "[artifacts]\nenable = [\"/git\"]\n").unwrap();
+
+    fixture
+        .cmd()
+        .args(["deploy", "apply", "--yes"])
+        .assert()
+        .success();
+    assert!(fixture.home.join(".config/git/config").exists());
+}
+
+#[test]
+fn adopting_a_folder_asks_before_overwriting() {
+    let fixture = Fixture::new();
+    let folder = fixture.home.join(".config/app");
+    fs::create_dir_all(&folder).unwrap();
+    let source = folder.join("init");
+    let stored = fixture.meta.join("[artifacts]/git/home/.config/app/init");
+    let adopt = ["adopt", "file", "/git", folder.to_str().unwrap()];
+
+    fs::write(&source, "first").unwrap();
+    fixture.cmd().args(adopt).assert().success();
+    fs::write(&source, "second").unwrap();
+    fixture.cmd().args(adopt).assert().failure();
+    assert_eq!(fs::read_to_string(&stored).unwrap(), "first");
+    fixture
+        .cmd()
+        .args(adopt)
+        .write_stdin("r\n")
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(&stored).unwrap(), "second");
+}
+
+#[test]
+fn hand_edited_env_file_is_not_overwritten_silently() {
+    let fixture = Fixture::new();
+    let env = fixture.home.join(".config/dotted/env.sh");
+    fixture
+        .cmd()
+        .args(["deploy", "apply", "--yes"])
+        .assert()
+        .success();
+    let generated = fs::read_to_string(&env).unwrap();
+    fs::write(&env, format!("{generated}export MINE=1\n")).unwrap();
+
+    fixture.cmd().args(["deploy", "apply"]).assert().success();
+    assert!(fs::read_to_string(&env).unwrap().contains("MINE=1"));
+
+    fixture
+        .cmd()
+        .args(["deploy", "apply", "--yes"])
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(&env).unwrap(), generated);
+}
+
+#[test]
+fn repository_update_is_not_offered_for_replaced_values() {
+    let fixture = Fixture::new();
+    let settings = fixture.meta.join("[settings]/laptop/user1.toml");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(&settings, "[replace]\nMY_EMAIL = \"me@example.org\"\n").unwrap();
+    let source = fixture.meta.join("[artifacts]/git/home/.config/git/config");
+    fs::create_dir_all(source.parent().unwrap()).unwrap();
+    fs::write(&source, "email = MY_EMAIL\n").unwrap();
+    let target = fixture.home.join(".config/git/config");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::write(&target, "email = me@example.org\nextra\n").unwrap();
+
+    fixture
+        .cmd()
+        .args(["deploy", "apply", "/git"])
+        .write_stdin("y\nu\nl\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("cannot be updated"));
+    assert_eq!(fs::read_to_string(&source).unwrap(), "email = MY_EMAIL\n");
+}
+
+#[test]
+fn download_hash_is_verified() {
+    let fixture = Fixture::new();
+    // BLAKE2b-512 of an empty file, as printed by b2sum.
+    let hash = "786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce";
+    let manifest = fixture.meta.join("[artifacts]/git/[bin].toml");
+    let content = fs::read_to_string(&manifest).unwrap();
+    let arch = std::env::consts::ARCH;
+    let content = format!(
+        "{content}\n[download.{arch}]\nurl = \"https://example.org/hashed-tool\"\ninstall = \"local\"\nhash = \"{hash}\"\n"
+    );
+    fs::write(&manifest, content).unwrap();
+    let installed = fixture.home.join(".local/bin/hashed-tool");
+    fs::create_dir_all(installed.parent().unwrap()).unwrap();
+
+    let status = ["deploy", "status", "/git"];
+    fs::write(&installed, "").unwrap();
+    fixture
+        .cmd()
+        .args(status)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("[mismatch]").not());
+
+    fs::write(&installed, "tampered").unwrap();
+    fixture
+        .cmd()
+        .args(status)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("[mismatch]"));
+    fixture
+        .cmd()
+        .args(["deploy", "apply", "/git", "--yes"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("b2sum --check"));
 }

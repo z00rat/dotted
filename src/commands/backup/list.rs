@@ -70,26 +70,23 @@ fn snapshot_info(name: &str) -> serde_json::Value {
     let parsed = name.parse::<i64>().ok();
     let created_at = parsed
         .and_then(|timestamp| chrono::DateTime::from_timestamp(timestamp, 0))
-        .map(|date| {
+        .map_or_default(|date| {
             date.with_timezone(&chrono::Local)
                 .format("%Y-%m-%d %H:%M:%S")
                 .to_string()
-        })
-        .unwrap_or_default();
-    let age = parsed
-        .map(|timestamp| {
-            let duration = chrono::Utc::now().timestamp() - timestamp;
-            if duration < 60 {
-                format!("{duration}s")
-            } else if duration < 3600 {
-                format!("{}m", duration / 60)
-            } else if duration < 86400 {
-                format!("{}h", duration / 3600)
-            } else {
-                format!("{}d", duration / 86400)
-            }
-        })
-        .unwrap_or_default();
+        });
+    let age = parsed.map_or_default(|timestamp| {
+        let duration = chrono::Utc::now().timestamp() - timestamp;
+        if duration < 60 {
+            format!("{duration}s")
+        } else if duration < 3600 {
+            format!("{}m", duration / 60)
+        } else if duration < 86400 {
+            format!("{}h", duration / 3600)
+        } else {
+            format!("{}d", duration / 86400)
+        }
+    });
     serde_json::json!({"id": name, "created_at": created_at, "age": age})
 }
 

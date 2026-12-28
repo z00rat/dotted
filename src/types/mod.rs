@@ -13,7 +13,9 @@ pub(crate) mod settings_file;
 pub(crate) use about_file::{AboutEntry, AboutFile};
 pub(crate) use bin_file::{BinFile, DownloadInstall, DownloadSpec};
 pub(crate) use dotted_file::{ColorSection, ConfigSection, DottedFile, RepoConfig};
-pub(crate) use plan::{Artifact, DownloadSource, Plan, PlannedDownload, PlannedFile};
+pub(crate) use plan::{
+    Artifact, DownloadSource, DownloadState, Plan, PlannedDownload, PlannedFile,
+};
 pub(crate) use runtime::Runtime;
 pub(crate) use settings_file::{IgnoreSection, Settings, SettingsFile};
 
